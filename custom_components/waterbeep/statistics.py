@@ -70,6 +70,26 @@ def build_statistic_points(
     return points
 
 
+def statistic_mean_metadata() -> dict[str, Any]:
+    """Return the mean/unit-class metadata keys for this Home Assistant version.
+
+    Home Assistant 2025.11 replaced ``has_mean`` with ``mean_type`` and added
+    ``unit_class``; from 2026.12 ``async_add_external_statistics`` raises when
+    either is missing (home-assistant/core#193148). Both symbols are absent on
+    older versions, so feature-detect them and fall back to ``has_mean``
+    instead of hard-importing and breaking old installs.
+    """
+    try:
+        from homeassistant.components.recorder.models import StatisticMeanType
+        from homeassistant.util.unit_conversion import VolumeConverter
+    except ImportError:
+        return {"has_mean": False}
+    return {
+        "mean_type": StatisticMeanType.NONE,
+        "unit_class": VolumeConverter.UNIT_CLASS,
+    }
+
+
 async def async_import_consumption_statistics(
     hass: HomeAssistant,
     series: list[dict[str, Any]],
@@ -95,21 +115,7 @@ async def async_import_consumption_statistics(
         get_last_statistics,
     )
 
-    # Home Assistant 2025.11 replaced `has_mean` with `mean_type` and added
-    # `unit_class`, and `has_mean` becomes an error in a later release
-    # (home-assistant/core#193148). Both symbols are absent on older supported
-    # versions (down to the 2024.3 floor), so feature-detect them and fall back
-    # to `has_mean` instead of hard-importing and breaking old installs.
-    try:
-        from homeassistant.components.recorder.models import StatisticMeanType
-        from homeassistant.util.unit_conversion import VolumeConverter
-
-        mean_metadata = {
-            "mean_type": StatisticMeanType.NONE,
-            "unit_class": VolumeConverter.UNIT_CLASS,
-        }
-    except ImportError:
-        mean_metadata = {"has_mean": False}
+    mean_metadata = statistic_mean_metadata()
 
     if not series:
         return

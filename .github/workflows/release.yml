@@ -98,5 +98,6 @@ jobs:
         with:
           files: waterbeep.zip
           draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           token: ${{ secrets.GITHUB_TOKEN }}

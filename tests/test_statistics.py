@@ -1,11 +1,20 @@
 """Tests for the Waterbeep external-statistics importer.
 
-Only the pure ``build_statistic_points`` decision logic is unit-tested; the thin
+Only the pure ``build_statistic_points`` decision logic and the version-dependent
+metadata keys (``statistic_mean_metadata``) are unit-tested; the thin
 recorder glue (``async_import_consumption_statistics``) pulls in native recorder
 deps that are intentionally absent from the test environment.
 """
 
-from custom_components.waterbeep.statistics import STATISTIC_ID, build_statistic_points
+import enum
+import sys
+import types
+
+from custom_components.waterbeep.statistics import (
+    STATISTIC_ID,
+    build_statistic_points,
+    statistic_mean_metadata,
+)
 
 # Real-shaped daily series (oldest -> newest), m³ per day.
 SERIES = [
@@ -83,3 +92,34 @@ class TestBuildStatisticPoints:
         assert [p["iso"] for p in points] == ["2026-07-03", "2026-07-04"]
         assert [p["state"] for p in points] == [0.592, 0.032]
         assert [p["sum"] for p in points] == [0.823, 0.855]
+
+
+RECORDER_MODELS = "homeassistant.components.recorder.models"
+
+
+class TestStatisticMeanMetadata:
+    """`statistic_mean_metadata` picks the keys the running HA version needs."""
+
+    def test_new_ha_sets_mean_type_and_unit_class(self, monkeypatch):
+        # HA 2025.11+ exposes StatisticMeanType; 2026.12+ rejects metadata
+        # without mean_type and unit_class.
+        class StatisticMeanType(enum.IntEnum):
+            NONE = 0
+            ARITHMETIC = 1
+
+        fake_models = types.ModuleType(RECORDER_MODELS)
+        fake_models.StatisticMeanType = StatisticMeanType  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, RECORDER_MODELS, fake_models)
+
+        meta = statistic_mean_metadata()
+
+        assert meta == {"mean_type": StatisticMeanType.NONE, "unit_class": "volume"}
+        assert "has_mean" not in meta
+
+    def test_old_ha_falls_back_to_has_mean(self, monkeypatch):
+        # Older HA: the module exists but has no StatisticMeanType.
+        monkeypatch.setitem(
+            sys.modules, RECORDER_MODELS, types.ModuleType(RECORDER_MODELS)
+        )
+
+        assert statistic_mean_metadata() == {"has_mean": False}

@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3-beta.1]
+
+Pre-release. Needs confirmation on a real Home Assistant 2026.12 install with a
+Waterbeep account before the normal 0.4.3 release.
+
+### Fixed
+- **Water dashboard stopped receiving new days on Home Assistant 2026.12.**
+  Home Assistant 2026.12 rejects external statistics that do not set
+  `mean_type` and `unit_class`, so the daily `waterbeep:consumption` import
+  failed with a "Failed to import Waterbeep consumption statistics" warning.
+  The import now sets both on Home Assistant 2025.11 and newer, and keeps the
+  old `has_mean` key on older versions (#17, thanks @gjohansson-ST). The
+  sensors were not affected.
+  Checked against Home Assistant 2026.12.0's own validation code; not yet
+  tested end to end with a real account.
+
+### Changed
+- Pre-release tags (for example `v0.4.3-beta.1`) are now published as GitHub
+  pre-releases, so HACS only offers them to users who enable beta versions.
+
 ## [0.4.2]
 
 ### Security
