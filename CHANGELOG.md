@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4]
+
+### Security
+- **The account User Code (a Portuguese NIF) no longer appears in the integration's
+  title.** Home Assistant writes that title to its own log when the setup fails,
+  for example when Waterbeep asks for a two-factor code, so the full number could
+  end up in a shared log. The title now shows only the last three digits. Existing
+  installations are updated on the next start; a title you chose yourself is not
+  touched. If you have shared a Home Assistant log, check it for
+  `Waterbeep (<your NIF>)`.
+
 ## [0.4.3]
 
 ### Fixed

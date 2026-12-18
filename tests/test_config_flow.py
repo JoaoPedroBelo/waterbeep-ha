@@ -65,7 +65,7 @@ async def test_form_success(hass: HomeAssistant) -> None:
         result = await flow.async_step_user(USER_INPUT)
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert result["title"] == "Waterbeep (12345678)"
+    assert result["title"] == "Waterbeep (*****678)"
     assert result["data"] == USER_INPUT
 
 
