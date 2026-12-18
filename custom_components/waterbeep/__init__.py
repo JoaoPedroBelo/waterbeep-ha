@@ -13,7 +13,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN
+from .api import mask_user_code
+from .const import CONF_USERNAME, DOMAIN
 from .coordinator import WaterbeepCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,6 +28,15 @@ PLATFORMS: list[Platform] = [
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Waterbeep from a config entry."""
     _LOGGER.debug("Setting up Waterbeep integration")
+
+    # Home Assistant writes the entry title to its own log when setup fails, and
+    # entries created before 0.4.4 carry the full User Code (a NIF) in it. Mask it
+    # before anything can fail; a title the user chose is left alone.
+    user_code = entry.data[CONF_USERNAME]
+    if entry.title == f"Waterbeep ({user_code})":
+        hass.config_entries.async_update_entry(
+            entry, title=f"Waterbeep ({mask_user_code(user_code)})"
+        )
 
     # Options override data for configurable fields.
     config = {**entry.data, **entry.options}

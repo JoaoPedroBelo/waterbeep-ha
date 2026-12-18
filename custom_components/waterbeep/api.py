@@ -106,7 +106,7 @@ def _scrape_contacts(html: str) -> list[dict[str, str]]:
     return contacts
 
 
-def _mask_user_code(user_code: str) -> str:
+def mask_user_code(user_code: str) -> str:
     """Mask a User Code (a Portuguese NIF) for logging, keeping only the last 3.
 
     The value is personal data, so it must never reach the logs in full — even
@@ -247,7 +247,7 @@ class WaterbeepClient:
             # them (missing it yields HTTP 400).
             self._tfa_antiforgery = _scrape_hidden(body, "__RequestVerificationToken")
             _LOGGER.debug(
-                "Waterbeep requires 2FA for %s", _mask_user_code(self._user_code)
+                "Waterbeep requires 2FA for %s", mask_user_code(self._user_code)
             )
             raise WaterbeepTwoFactorRequired(contacts)
 
@@ -290,7 +290,7 @@ class WaterbeepClient:
         self._token = match.group(1) or match.group(2)
         self._logged_in = True
         _LOGGER.debug(
-            "Waterbeep login successful for %s", _mask_user_code(self._user_code)
+            "Waterbeep login successful for %s", mask_user_code(self._user_code)
         )
 
     async def _post_2fa(self, path: str, payload: dict[str, str]) -> dict[str, Any]:
@@ -347,7 +347,7 @@ class WaterbeepClient:
             # session cookies + Token/EntityCode) as a side effect.
             _LOGGER.debug(
                 "Waterbeep 2FA challenge refreshed for %s",
-                _mask_user_code(self._user_code),
+                mask_user_code(self._user_code),
             )
 
     async def async_request_otp(self, contact_value: str) -> None:
@@ -392,7 +392,7 @@ class WaterbeepClient:
         self._tfa_antiforgery = None
         self._token = await self._get_verification_token(DASHBOARD_LANDING)
         self._logged_in = True
-        _LOGGER.debug("Waterbeep 2FA cleared for %s", _mask_user_code(self._user_code))
+        _LOGGER.debug("Waterbeep 2FA cleared for %s", mask_user_code(self._user_code))
 
     async def _post_endpoint(
         self, path: str, extra: dict[str, str] | None = None

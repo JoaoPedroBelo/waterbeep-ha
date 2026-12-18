@@ -31,6 +31,7 @@ from .api import (
     WaterbeepConnectionError,
     WaterbeepError,
     WaterbeepTwoFactorRequired,
+    mask_user_code,
 )
 from .const import (
     CONF_OTP_FROM_FILTER,
@@ -344,7 +345,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(self._creds[CONF_USERNAME])
         self._abort_if_unique_id_configured()
         return self.async_create_entry(
-            title=f"Waterbeep ({self._creds[CONF_USERNAME]})",
+            title=f"Waterbeep ({mask_user_code(self._creds[CONF_USERNAME])})",
             data=self._creds,
         )
 
