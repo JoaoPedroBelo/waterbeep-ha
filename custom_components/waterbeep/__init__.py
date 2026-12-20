@@ -12,8 +12,9 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 
-from .api import mask_user_code
+from .api import WaterbeepUnavailableError, mask_user_code
 from .const import CONF_USERNAME, DOMAIN
 from .coordinator import WaterbeepCoordinator
 
@@ -44,7 +45,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = WaterbeepCoordinator(hass, config)
 
     # Fail fast (ConfigEntryNotReady triggers HA retry) if the first poll fails.
-    await coordinator.async_config_entry_first_refresh()
+    # Except when the site is up but serving something else (maintenance, an error
+    # page): that can last days and HA would retry every 80 seconds, so set up with
+    # unavailable entities and leave it to the twice-daily schedule.
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady:
+        failure = coordinator.last_exception
+        if failure is None or not isinstance(
+            failure.__cause__, WaterbeepUnavailableError
+        ):
+            raise
+        _LOGGER.warning(
+            "Waterbeep is not available, trying again at the next scheduled poll: %s",
+            failure,
+        )
+        coordinator.data = {}
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator

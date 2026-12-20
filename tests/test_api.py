@@ -12,6 +12,7 @@ from custom_components.waterbeep.api import (
     WaterbeepAuthError,
     WaterbeepClient,
     WaterbeepTwoFactorRequired,
+    WaterbeepUnavailableError,
     _scrape_contacts,
     _scrape_hidden,
 )
@@ -228,6 +229,56 @@ class TestRejectedLoginRetry:
 
         # Two attempts total: no queued response left over, none demanded extra.
         assert len(client._session.post_calls) == 2
+        assert client._logged_in is False
+
+
+class TestSiteUnavailable:
+    """A page that is not the login form is an outage, never bad credentials."""
+
+    async def test_login_page_without_a_form(self):
+        """No credentials are sent, and the error says what the site answered."""
+        client = _client_with(
+            gets=[
+                _FakeResponse(
+                    text="<html><title>\n Em manutenção </title></html>",
+                    status=503,
+                    url="https://x/waterbeep/Account/Login?session=abc",
+                )
+            ],
+            posts=[],
+        )
+
+        with pytest.raises(WaterbeepUnavailableError) as excinfo:
+            await client.async_login()
+
+        message = str(excinfo.value)
+        assert "HTTP 503, https://x/waterbeep/Account/Login," in message
+        assert "title 'Em manutenção'" in message
+        assert "session=abc" not in message
+        assert client._session.post_calls == []
+
+    async def test_server_error_on_the_login_itself(self):
+        """A 500 on the login address is not a rejection, and is not retried."""
+        client = _client_with(
+            gets=[_FakeResponse(text=LOGIN_PAGE)],
+            posts=[_FakeResponse(status=500, url="https://x/Account/Login")],
+        )
+
+        with pytest.raises(WaterbeepUnavailableError):
+            await client.async_login()
+
+        assert len(client._session.post_calls) == 1
+
+    async def test_no_dashboard_after_the_login(self):
+        """A landing page without the dashboard token is an outage too."""
+        client = _client_with(
+            gets=[_FakeResponse(text=LOGIN_PAGE)],
+            posts=[_FakeResponse(text="<html></html>", url="https://x/Error")],
+        )
+
+        with pytest.raises(WaterbeepUnavailableError):
+            await client.async_login()
+
         assert client._logged_in is False
 
 
