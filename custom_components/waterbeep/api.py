@@ -106,6 +106,16 @@ def _scrape_contacts(html: str) -> list[dict[str, str]]:
     return contacts
 
 
+def _describe_page(status: int, url: str, html: str) -> str:
+    """Summarise an unexpected page for the log: status, address and title only.
+
+    The query string is dropped, since it can carry session values.
+    """
+    match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+    title = " ".join(match.group(1).split())[:80] if match else ""
+    return f"HTTP {status}, {url.split('?', 1)[0]}, title '{title}'"
+
+
 def mask_user_code(user_code: str) -> str:
     """Mask a User Code (a Portuguese NIF) for logging, keeping only the last 3.
 
@@ -126,6 +136,14 @@ class WaterbeepAuthError(WaterbeepError):
 
 class WaterbeepConnectionError(WaterbeepError):
     """Raised when the Waterbeep service cannot be reached."""
+
+
+class WaterbeepUnavailableError(WaterbeepConnectionError):
+    """Raised when the site answers, but not with the page we need.
+
+    A maintenance, error or redesigned page says nothing about the credentials,
+    so it must never be reported as an authentication failure.
+    """
 
 
 class WaterbeepTwoFactorRequired(WaterbeepError):
@@ -191,13 +209,16 @@ class WaterbeepClient:
         url = f"{BASE_URL}{path}"
         try:
             async with session.get(url) as resp:
+                status, final_url = resp.status, str(resp.url)
                 html = await resp.text()
-        except aiohttp.ClientError as err:
-            raise WaterbeepConnectionError(f"Failed to load {path}: {err}") from err
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise WaterbeepConnectionError(f"Failed to load {path}: {err!r}") from err
 
         match = _TOKEN_RE.search(html)
         if not match:
-            raise WaterbeepAuthError(f"No __RequestVerificationToken found on {path}")
+            raise WaterbeepUnavailableError(
+                f"No login form on {path} ({_describe_page(status, final_url, html)})"
+            )
         return match.group(1) or match.group(2)
 
     async def async_login(self, *, allow_retry: bool = True) -> None:
@@ -224,10 +245,15 @@ class WaterbeepClient:
         url = f"{BASE_URL}{LOGIN_PATH}"
         try:
             async with session.post(url, data=payload, headers=headers) as resp:
-                final_url = str(resp.url)
+                status, final_url = resp.status, str(resp.url)
                 body = await resp.text()
         except aiohttp.ClientError as err:
             raise WaterbeepConnectionError(f"Login request failed: {err}") from err
+
+        if status >= 500:
+            raise WaterbeepUnavailableError(
+                f"Login not available ({_describe_page(status, final_url, body)})"
+            )
 
         # Risk-based 2FA: a correct UserCode/Password but an untrusted IP lands
         # on the TwoFactorAuth page instead of the dashboard. Parse the pending
@@ -284,8 +310,9 @@ class WaterbeepClient:
         # for subsequent AJAX calls (verified live). Capture it here.
         match = _TOKEN_RE.search(body)
         if not match:
-            raise WaterbeepAuthError(
-                "Logged in but no antiforgery token on the landing page"
+            raise WaterbeepUnavailableError(
+                "No dashboard after the login "
+                f"({_describe_page(status, final_url, body)})"
             )
         self._token = match.group(1) or match.group(2)
         self._logged_in = True

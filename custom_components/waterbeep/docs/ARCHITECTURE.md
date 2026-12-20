@@ -165,6 +165,9 @@ a previous attempt's code can never be replayed.
 2. **All state in the coordinator.** Entities only read `self.coordinator.data.get(...)`.
 3. **The client owns its own cookie jar** — never the shared HA session — so the
    authenticated session is isolated.
-4. **Poll twice a day** (`01:00` / `13:00`) via `async_track_time_change`.
+4. **Poll twice a day** (`01:00` / `13:00`) via `async_track_time_change`. This also
+   holds at startup when the site answers without its login form
+   (`WaterbeepUnavailableError`): the entry is set up with unavailable entities and
+   the schedule retries, instead of HA's retry every 80 seconds.
 5. **Log via `_LOGGER`**, never `print()`.
 6. Re-login transparently once on an auth error, then fail the update.
