@@ -7,9 +7,12 @@ pytest-cov>=4.1.0
 # Ubuntu 26.04 runners no longer ship them in the system tzdata
 tzdata>=2024.1
 
+# habluetooth 10 dropped util.recover_adapter, which the test plugin still
+# patches in every test; Home Assistant itself pins an older one
+habluetooth<10
+
 # Home Assistant
 homeassistant>=2024.1.0
 
 # Integration dependencies
 aiohttp>=3.9.0
-aioresponses>=0.7.6

@@ -4,12 +4,10 @@ Payload shapes mirror Resend's documented ``GET /emails/receiving`` (list) and
 ``GET /emails/receiving/{id}`` (single message) responses.
 """
 
-from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import aiohttp
-from aioresponses import aioresponses
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 import pytest
@@ -32,7 +30,7 @@ from custom_components.waterbeep.otp_mailbox import (
 )
 
 API_KEY = "re_testkey"
-LIST_URL = f"{RESEND_API_BASE}{RESEND_RECEIVING_PATH}?limit={RESEND_LIST_LIMIT}"
+LIST_URL = f"{RESEND_API_BASE}{RESEND_RECEIVING_PATH}"
 
 
 def _detail_url(email_id: str) -> str:
@@ -60,25 +58,58 @@ def _meta(
     }
 
 
-@pytest.fixture
-async def session() -> AsyncIterator[aiohttp.ClientSession]:
-    """A session owned by the test.
+class _FakeResponse:
+    """The slice of an aiohttp response the mailbox uses."""
 
-    Deliberately not Home Assistant's shared session, which outlives the test.
-    Nothing here needs it — the client takes any session.
+    def __init__(self, payload: object, status: int) -> None:
+        self._payload = payload
+        self.status = status
 
-    The explicit ``ThreadedResolver`` matters: with ``aiodns`` installed (a Home
-    Assistant dependency) aiohttp defaults to ``AsyncResolver``, whose pycares
-    channel starts a daemon thread that survives the test and trips
-    ``pytest_homeassistant_custom_component``'s lingering-thread check. No DNS
-    ever happens here anyway — ``aioresponses`` intercepts every request.
+    async def __aenter__(self) -> "_FakeResponse":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        if self.status >= 400:
+            raise aiohttp.ClientResponseError(None, (), status=self.status)
+
+    async def json(self, content_type: str | None = None) -> object:
+        return self._payload
+
+
+class _FakeSession:
+    """Serves queued responses per URL, each once, and records the requests.
+
+    A request nothing was queued for fails the test. Built by hand because
+    ``aioresponses`` no longer works with current aiohttp.
     """
-    connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
-    async with aiohttp.ClientSession(connector=connector) as client:
-        yield client
+
+    def __init__(self) -> None:
+        self._queued: dict[str, list[_FakeResponse]] = {}
+        self.requests: list[tuple[str, dict | None]] = []
+
+    def queue(self, url: str, payload: object = None, status: int = 200) -> None:
+        self._queued.setdefault(url, []).append(_FakeResponse(payload, status))
+
+    def get(self, url, headers=None, params=None, timeout=None) -> _FakeResponse:
+        assert headers == {
+            "Authorization": f"Bearer {API_KEY}",
+            "Accept": "application/json",
+        }
+        self.requests.append((url, params))
+        assert self._queued.get(url), f"unexpected request to {url}"
+        return self._queued[url].pop(0)
 
 
-def _mailbox(session: aiohttp.ClientSession, **extra) -> ResendOtpMailbox:
+@pytest.fixture
+def session() -> _FakeSession:
+    """A fake session: nothing here goes near the network."""
+    return _FakeSession()
+
+
+def _mailbox(session: _FakeSession, **extra) -> ResendOtpMailbox:
     """Build a mailbox with the same config path the coordinator uses."""
     config = OtpMailboxConfig.from_config({CONF_OTP_RESEND_API_KEY: API_KEY, **extra})
     assert config is not None
@@ -194,173 +225,166 @@ def test_config_matches_from_and_to() -> None:
 
 
 async def test_fetch_code_reads_the_newest_matching_mail(
-    session: aiohttp.ClientSession,
+    session: _FakeSession,
 ) -> None:
     """The most recent inbound mail wins, whatever order Resend lists them in."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        mocked.get(
-            LIST_URL,
-            payload={
-                "data": [
-                    _meta("old", since + timedelta(seconds=5)),
-                    _meta("new", since + timedelta(seconds=40)),
-                ]
-            },
-        )
-        mocked.get(
-            _detail_url("new"),
-            payload={"subject": "Waterbeep", "text": "O seu código é 424242"},
-        )
-        code = await mailbox.async_fetch_code(since)
+    session.queue(
+        LIST_URL,
+        payload={
+            "data": [
+                _meta("old", since + timedelta(seconds=5)),
+                _meta("new", since + timedelta(seconds=40)),
+            ]
+        },
+    )
+    session.queue(
+        _detail_url("new"),
+        payload={"subject": "Waterbeep", "text": "O seu código é 424242"},
+    )
+    code = await mailbox.async_fetch_code(since)
 
     assert code == "424242"
+    # Only the newest mail's body is fetched, after one bounded list call.
+    assert session.requests == [
+        (LIST_URL, {"limit": str(RESEND_LIST_LIMIT)}),
+        (_detail_url("new"), None),
+    ]
 
 
 async def test_fetch_code_ignores_mail_older_than_the_request(
-    session: aiohttp.ClientSession,
+    session: _FakeSession,
 ) -> None:
     """A previous attempt's code can never be replayed."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        # Well outside the clock-skew leeway.
-        mocked.get(
-            LIST_URL,
-            payload={"data": [_meta("stale", since - timedelta(minutes=30))]},
-        )
-        code = await mailbox.async_fetch_code(since)
+    # Well outside the clock-skew leeway.
+    session.queue(
+        LIST_URL,
+        payload={"data": [_meta("stale", since - timedelta(minutes=30))]},
+    )
+    code = await mailbox.async_fetch_code(since)
 
     # The body was never fetched, so the stale mail was rejected on metadata.
     assert code is None
 
 
 async def test_fetch_code_applies_the_sender_filter(
-    session: aiohttp.ClientSession,
+    session: _FakeSession,
 ) -> None:
     """Mail from another sender is skipped when a from-filter is set."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session, otp_from_filter="aquamatrix.pt")
 
-    with aioresponses() as mocked:
-        mocked.get(
-            LIST_URL,
-            payload={
-                "data": [
-                    _meta("spam", since + timedelta(seconds=5), sender="ad@shop.com")
-                ]
-            },
-        )
-        code = await mailbox.async_fetch_code(since)
+    session.queue(
+        LIST_URL,
+        payload={
+            "data": [_meta("spam", since + timedelta(seconds=5), sender="ad@shop.com")]
+        },
+    )
+    code = await mailbox.async_fetch_code(since)
 
     assert code is None
 
 
 async def test_fetch_code_does_not_reinspect_a_seen_mail(
-    session: aiohttp.ClientSession,
+    session: _FakeSession,
 ) -> None:
     """A mail without a code is fetched once, not on every poll."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session)
     payload = {"data": [_meta("plain", since + timedelta(seconds=5))]}
 
-    with aioresponses() as mocked:
-        mocked.get(LIST_URL, payload=payload)
-        mocked.get(_detail_url("plain"), payload={"text": "nothing useful here"})
-        assert await mailbox.async_fetch_code(since) is None
+    session.queue(LIST_URL, payload=payload)
+    session.queue(_detail_url("plain"), payload={"text": "nothing useful here"})
+    assert await mailbox.async_fetch_code(since) is None
 
-        # Second pass: only the list is served. A repeat body fetch would raise.
-        mocked.get(LIST_URL, payload=payload)
-        assert await mailbox.async_fetch_code(since) is None
+    # Second pass: only the list is served. A repeat body fetch would raise.
+    session.queue(LIST_URL, payload=payload)
+    assert await mailbox.async_fetch_code(since) is None
 
 
 async def test_wait_for_code_gives_up_after_the_timeout(
-    session: aiohttp.ClientSession,
+    session: _FakeSession,
 ) -> None:
     """An empty inbox returns None instead of blocking the poll forever."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        mocked.get(LIST_URL, payload={"data": []})
-        code = await mailbox.async_wait_for_code(since, timeout=0, interval=0)
+    session.queue(LIST_URL, payload={"data": []})
+    code = await mailbox.async_wait_for_code(since, timeout=0, interval=0)
 
     assert code is None
 
 
-async def test_wait_for_code_returns_the_code(session: aiohttp.ClientSession) -> None:
+async def test_wait_for_code_returns_the_code(session: _FakeSession) -> None:
     """The happy path: the forwarded mail is there and carries the code."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        mocked.get(LIST_URL, payload={"data": [_meta("m1", since)]})
-        mocked.get(
-            _detail_url("m1"),
-            payload={
-                "subject": "Waterbeep",
-                "text": None,
-                "html": "<p>Código de verificação: <b>135790</b></p>",
-            },
-        )
-        code = await mailbox.async_wait_for_code(since, timeout=5, interval=0)
+    session.queue(LIST_URL, payload={"data": [_meta("m1", since)]})
+    session.queue(
+        _detail_url("m1"),
+        payload={
+            "subject": "Waterbeep",
+            "text": None,
+            "html": "<p>Código de verificação: <b>135790</b></p>",
+        },
+    )
+    code = await mailbox.async_wait_for_code(since, timeout=5, interval=0)
 
     assert code == "135790"
 
 
 async def test_wait_for_code_keeps_polling_until_the_mail_lands(
-    session: aiohttp.ClientSession,
+    session: _FakeSession,
 ) -> None:
     """Forwarding takes a moment, so an empty first poll is not a failure."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        mocked.get(LIST_URL, payload={"data": []})
-        mocked.get(LIST_URL, payload={"data": [_meta("late", since)]})
-        mocked.get(_detail_url("late"), payload={"text": "Codigo: 987654"})
-        code = await mailbox.async_wait_for_code(since, timeout=30, interval=0)
+    session.queue(LIST_URL, payload={"data": []})
+    session.queue(LIST_URL, payload={"data": [_meta("late", since)]})
+    session.queue(_detail_url("late"), payload={"text": "Codigo: 987654"})
+    code = await mailbox.async_wait_for_code(since, timeout=30, interval=0)
 
     assert code == "987654"
 
 
-async def test_unparseable_payloads_are_ignored(session: aiohttp.ClientSession) -> None:
+async def test_unparseable_payloads_are_ignored(session: _FakeSession) -> None:
     """A malformed list or timestamp must not raise, just yield no code."""
     since = dt_util.utcnow()
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        mocked.get(LIST_URL, payload={"object": "list"})  # no "data" key at all
-        assert await mailbox.async_fetch_code(since) is None
+    session.queue(LIST_URL, payload={"object": "list"})  # no "data" key at all
+    assert await mailbox.async_fetch_code(since) is None
 
-        mocked.get(
-            LIST_URL,
-            payload={"data": ["not-an-object", {"id": "x", "created_at": "nonsense"}]},
-        )
-        assert await mailbox.async_fetch_code(since) is None
+    session.queue(
+        LIST_URL,
+        payload={"data": ["not-an-object", {"id": "x", "created_at": "nonsense"}]},
+    )
+    assert await mailbox.async_fetch_code(since) is None
 
 
-async def test_server_error_raises(session: aiohttp.ClientSession) -> None:
+async def test_server_error_raises(session: _FakeSession) -> None:
     """A Resend outage is reported so the caller can fall back to the prompt."""
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        mocked.get(LIST_URL, status=500)
-        with pytest.raises(OtpMailboxError, match="500"):
-            await mailbox.async_fetch_code(dt_util.utcnow())
+    session.queue(LIST_URL, status=500)
+    with pytest.raises(OtpMailboxError, match="500"):
+        await mailbox.async_fetch_code(dt_util.utcnow())
 
 
-async def test_rejected_api_key_raises(session: aiohttp.ClientSession) -> None:
+async def test_rejected_api_key_raises(session: _FakeSession) -> None:
     """A bad key is reported, not silently treated as an empty inbox."""
     mailbox = _mailbox(session)
 
-    with aioresponses() as mocked:
-        mocked.get(LIST_URL, status=401)
-        with pytest.raises(OtpMailboxError, match="401"):
-            await mailbox.async_fetch_code(dt_util.utcnow())
+    session.queue(LIST_URL, status=401)
+    with pytest.raises(OtpMailboxError, match="401"):
+        await mailbox.async_fetch_code(dt_util.utcnow())
 
 
 async def test_create_mailbox_honours_the_api_key(hass: HomeAssistant) -> None:
