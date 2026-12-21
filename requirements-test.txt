@@ -16,4 +16,3 @@ homeassistant>=2024.1.0
 
 # Integration dependencies
 aiohttp>=3.9.0
-aioresponses>=0.7.6
