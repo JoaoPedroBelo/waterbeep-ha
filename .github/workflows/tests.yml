@@ -71,7 +71,15 @@ jobs:
 
       - name: Run tests
         run: |
-          pytest tests/ -v --tb=short
+          set -o pipefail
+          pytest tests/ -v --tb=short 2>&1 | tee pytest.log
+
+      # Errors before any test runs (install, import, collection) give no
+      # per-test annotation: show the end of the output as one instead.
+      - name: Show why pytest failed
+        if: failure()
+        run: |
+          tail -c 3500 pytest.log | python3 -c "import sys; t=sys.stdin.read(); print('::error title=pytest output::' + t.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))"
 
       - name: Run tests with coverage
         if: matrix.python-version == '3.12'
