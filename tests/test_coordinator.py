@@ -7,9 +7,13 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
 import pytest
 
-from custom_components.waterbeep.api import WaterbeepTwoFactorRequired
+from custom_components.waterbeep.api import (
+    WaterbeepTwoFactorRequired,
+    WaterbeepUnavailableError,
+)
 from custom_components.waterbeep.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
@@ -193,3 +197,21 @@ class TestUnattendedTwoFactor:
 
         client.async_request_otp.assert_not_awaited()
         mailbox.async_wait_for_code.assert_not_awaited()
+
+
+async def test_every_failed_poll_logs_why(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each failed poll says what the site answered, not only the first one."""
+    client = AsyncMock()
+    client.async_get_data = AsyncMock(
+        side_effect=WaterbeepUnavailableError("HTTP 403, title '403 Forbidden'")
+    )
+    coordinator = _build_coordinator(hass, client, None)
+    caplog.set_level("DEBUG", logger="custom_components.waterbeep")
+
+    for _ in range(2):
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+    assert caplog.text.count("Waterbeep poll failed: HTTP 403") == 2
