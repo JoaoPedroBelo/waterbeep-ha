@@ -118,6 +118,9 @@ class WaterbeepCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # the user rather than retrying forever.
             raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
         except WaterbeepError as err:
+            # Home Assistant logs only the first failure of a run of them, so
+            # without this an outage that changes shape would go unseen.
+            _LOGGER.debug("Waterbeep poll failed: %s", err)
             raise UpdateFailed(f"Error communicating with Waterbeep: {err}") from err
 
         today_iso = dt_util.now().date().isoformat()
