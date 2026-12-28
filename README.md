@@ -145,7 +145,7 @@ automation:
 - **Architecture**: `DataUpdateCoordinator`; all network logic isolated in `api.py`
 - **Integration Type**: Service (Cloud Polling)
 - **Update Schedule**: Twice daily (01:00 / 13:00) plus once on startup
-- **Home Assistant**: Compatible with 2024.1.0+
+- **Home Assistant**: 2026.3.0 or newer (the minimum HACS installs on)
 
 ## 🤝 Contributing
 
